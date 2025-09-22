@@ -79,22 +79,44 @@ Deno.serve(async (req: Request) => {
 
     console.log('Found profile:', profile.full_name)
 
-    // 2. Fetch latest quiz results
-    const { data: quizResponses, error: quizError } = await supabase
-      .from("quiz_responses")
-      .select("*")
+    // 2. Fetch latest quiz sessions with recommendations
+    const { data: latestSessions, error: sessionsError } = await supabase
+      .from("sessions")
+      .select(`
+        *,
+        recommendations (
+          recommended_streams_json,
+          rationale_text,
+          created_at
+        )
+      `)
       .eq("user_id", userId)
-      .order("created_at", { ascending: false })
-      .limit(10)
+      .eq("status", "completed")
+      .order("completed_at", { ascending: false })
+      .limit(1)
 
-    console.log(`Found ${quizResponses?.length || 0} quiz responses`)
+    console.log(`Found ${latestSessions?.length || 0} completed sessions`)
 
-    // Extract interests from profile and quiz
+    if (sessionsError) {
+      console.error('Sessions fetch error:', sessionsError)
+      // Continue with empty quiz data rather than failing completely
+    }
+
+    // Extract interests from profile and latest quiz results
     const userInterests = profile?.academic_interests || []
-    const quizStream = quizResponses?.[0]?.aptitude_stream || null
-    const combinedInterests = [...userInterests, quizStream].filter(Boolean)
+    const latestSession = latestSessions?.[0]
+    const latestRecommendation = latestSession?.recommendations?.[0]
+    
+    // Get recommended streams from latest quiz
+    const recommendedStreams = latestRecommendation?.recommended_streams_json || []
+    const topStream = Array.isArray(recommendedStreams) && recommendedStreams.length > 0 
+      ? recommendedStreams[0]?.stream 
+      : null
+    
+    const combinedInterests = [...userInterests, topStream].filter(Boolean)
 
     console.log('Combined interests:', combinedInterests)
+    console.log('Latest quiz recommendation:', latestRecommendation?.rationale_text)
 
     // 3. Match courses based on profile + quiz interests
     let coursesQuery = supabase
