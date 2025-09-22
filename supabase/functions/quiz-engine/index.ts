@@ -64,14 +64,15 @@ Deno.serve(async (req: Request) => {
         const payload = JSON.parse(atob(token.split('.')[1]));
         const clerkId = payload.sub;
         
-        // Get user ID from Clerk ID
-        const { data: user } = await supabase
-          .from('users')
+        // In this schema, user ID is directly the Clerk ID (stored in profiles.id)
+        // Verify the profile exists
+        const { data: profile } = await supabase
+          .from('profiles')
           .select('id')
-          .eq('clerk_id', clerkId)
+          .eq('id', clerkId)
           .single();
         
-        userId = user?.id;
+        userId = profile?.id;
       } catch (error) {
         console.error('Error parsing auth token:', error);
       }
