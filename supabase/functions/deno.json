@@ -1,0 +1,11 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.32.0"
+  },
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": ["deno.window"],
+    "strict": true,
+    "noImplicitAny": true
+  }
+}

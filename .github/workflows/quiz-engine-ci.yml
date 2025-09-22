@@ -1,0 +1,144 @@
+# Docs: Supabase CI/CD + Edge Functions deployment
+# https://supabase.com/docs/guides/cli/cicd-workflow
+
+name: Quiz Engine CI/CD
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+  SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+  SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    services:
+      postgres:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test_db
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Setup Deno for Edge Functions
+      uses: denoland/setup-deno@v1
+      with:
+        deno-version: v1.x
+
+    - name: Lint TypeScript files
+      run: npm run lint
+
+    - name: Check for bare imports in Edge Functions
+      run: |
+        echo "Checking for bare imports in Edge Functions..."
+        if grep -r "from ['\"]@\|from ['\"][a-zA-Z]" supabase/functions/ --exclude-dir=node_modules; then
+          echo "❌ Found bare imports! Use npm: or jsr: specifiers."
+          exit 1
+        else
+          echo "✅ No bare imports found."
+        fi
+
+    - name: Test Edge Function TypeScript compilation
+      run: |
+        cd supabase/functions
+        deno check **/*.ts
+
+    - name: Test JSON Rule Evaluator
+      run: |
+        cd supabase/functions/_shared
+        deno test --allow-read jsonRuleEvaluator.test.ts
+
+    - name: Setup Supabase CLI
+      uses: supabase/setup-cli@v1
+      with:
+        version: latest
+
+    - name: Start Supabase local development
+      run: supabase start
+
+    - name: Run database migrations
+      run: supabase db reset
+
+    - name: Run SQL tests
+      run: |
+        echo "Running RLS policy tests..."
+        supabase db test tests/sql/test_rls_policies.sql
+        
+        echo "Running PostGIS function tests..."
+        supabase db test tests/sql/test_postgis_functions.sql
+
+    - name: Deploy Edge Functions (staging)
+      if: github.ref == 'refs/heads/develop'
+      run: |
+        supabase functions deploy quiz-engine --project-ref $SUPABASE_PROJECT_ID
+
+    - name: Run integration tests
+      run: |
+        echo "Running integration tests..."
+        npm run test:integration
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Supabase CLI
+      uses: supabase/setup-cli@v1
+      with:
+        version: latest
+
+    - name: Deploy to production
+      run: |
+        echo "Deploying to production..."
+        supabase functions deploy quiz-engine --project-ref $SUPABASE_PROJECT_ID
+        
+        echo "Running production health checks..."
+        curl -f "$SUPABASE_URL/functions/v1/quiz-engine/health" || exit 1
+
+    - name: Notify deployment
+      if: success()
+      run: |
+        echo "✅ Quiz Engine deployed successfully to production!"
+
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Run security audit
+      run: npm audit --audit-level high
+
+    - name: Check for secrets in code
+      run: |
+        if grep -r "sk_" . --exclude-dir=node_modules --exclude-dir=.git; then
+          echo "❌ Potential secrets found in code!"
+          exit 1
+        fi
+        echo "✅ No secrets detected in code."
